@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Alias" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/alias_bg</item>
+        <item name="android:statusBarColor">@color/alias_bg</item>
+        <item name="android:navigationBarColor">@color/alias_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
