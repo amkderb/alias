@@ -1,0 +1,33 @@
+name: Apply Alias 1.1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the 1.1 tree, commit, dispatch build and gauntlet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/up
+          gh release download latest --pattern "alias11-upload.tar.gz" --dir /tmp/up --clobber
+          tar xzf /tmp/up/alias11-upload.tar.gz -C .
+          rm -f .github/workflows/alias11.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Alias 1.1 (versionCode 2): timestamps, long-press copy/delete/react, chat search, unread badges, WhatsApp autocomplete, hourly check countdown, CRT glitch header, typing bars, avatar doodles, boot skip, Pally quick actions, pin chats, profile stats, export chat"
+          git push origin main
+          gh release delete-asset latest "alias11-upload.tar.gz" -y || true
+          sleep 5
+          gh workflow run build.yml --ref main
+          sleep 10
+          gh workflow run gauntlet.yml --ref main
