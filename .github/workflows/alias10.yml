@@ -1,0 +1,43 @@
+name: Apply Alias 1.0
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alias10.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/up
+          for i in $(seq 1 48); do
+            if gh release download alias-assets --pattern 'alias10-upload.tar.gz' --dir /tmp/up --clobber 2>/dev/null && [ -s /tmp/up/alias10-upload.tar.gz ]; then break; fi
+            sleep 5
+          done
+          ls -la /tmp/up
+          test -s /tmp/up/alias10-upload.tar.gz
+          tar -xzf /tmp/up/alias10-upload.tar.gz -C .
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/alias10.yml || true
+          git add -A
+          git commit -m "Alias 1.0: app, build workflow, gauntlet [skip ci]"
+          git push origin HEAD:main
+      - name: Kick off the build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sleep 5
+          gh workflow run build.yml --ref main
