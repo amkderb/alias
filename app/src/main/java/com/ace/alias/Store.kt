@@ -61,4 +61,36 @@ class Store(context: Context) {
             return bytes.joinToString("") { "%02x".format(it) }
         }
     }
+
+    fun pinnedIds(): Set<String> = (prefs.getStringSet("pinned_threads", emptySet()) ?: emptySet()).toSet()
+
+    fun isPinned(threadId: String): Boolean = pinnedIds().contains(threadId)
+
+    fun togglePin(threadId: String): Boolean {
+        val cur = pinnedIds().toMutableSet()
+        val pinned = if (cur.contains(threadId)) {
+            cur.remove(threadId)
+            false
+        } else {
+            cur.add(threadId)
+            true
+        }
+        prefs.edit().putStringSet("pinned_threads", cur).apply()
+        return pinned
+    }
+
+    fun lastRead(threadId: String): Long = prefs.getLong("last_read_" + threadId, 0L)
+
+    fun setLastRead(threadId: String, msgId: Long) {
+        if (msgId > lastRead(threadId)) {
+            prefs.edit().putLong("last_read_" + threadId, msgId).apply()
+        }
+    }
+
+    fun setReaction(messageId: Long, emoji: String) {
+        if (emoji.isEmpty()) prefs.edit().remove("react_$messageId").apply()
+        else prefs.edit().putString("react_$messageId", emoji).apply()
+    }
+
+    fun reaction(messageId: Long): String = prefs.getString("react_$messageId", "") ?: ""
 }

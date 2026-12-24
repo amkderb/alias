@@ -1,14 +1,20 @@
 package com.ace.alias
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,14 +53,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -64,6 +76,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
@@ -72,6 +88,7 @@ sealed class Screen {
     object Chats : Screen()
     object NewChat : Screen()
     data class Chat(val threadId: String) : Screen()
+    data class Profile(val threadId: String) : Screen()
     object Friends : Screen()
     object Settings : Screen()
 }
@@ -79,7 +96,7 @@ sealed class Screen {
 fun parseIso(s: String): Long {
     return try {
         val clean = s.trim().take(19)
-        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
         f.timeZone = TimeZone.getTimeZone("UTC")
         f.parse(clean)?.time ?: 0L
     } catch (e: Exception) {
@@ -102,6 +119,46 @@ fun agoText(lastSeen: String): String {
         mins < 60 -> "$mins min ago"
         mins < 1440 -> "${mins / 60} h ago"
         else -> "${mins / 1440} d ago"
+    }
+}
+
+fun clockText(iso: String): String {
+    val t = parseIso(iso)
+    if (t == 0L) return ""
+    val f = SimpleDateFormat("HH:mm", Locale.US)
+    f.timeZone = TimeZone.getDefault()
+    return f.format(Date(t))
+}
+
+fun dateText(iso: String): String {
+    val t = parseIso(iso)
+    if (t == 0L) return "—"
+    val f = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    f.timeZone = TimeZone.getDefault()
+    return f.format(Date(t))
+}
+
+// The relay checks at the top of every hour, 08:00 to 23:00 Cairo time.
+fun nextCheckText(nowMs: Long): String {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = nowMs
+    val h = cal.get(Calendar.HOUR_OF_DAY)
+    val m = cal.get(Calendar.MINUTE)
+    if (h in 8..23 && m == 0) return "PALLY CHECKS AT THE TOP OF THE HOUR · CHECKING NOW"
+    val mins = when {
+        h in 7..22 -> 60 - m
+        h == 23 -> (24 - 23 + 8) * 60 - m
+        else -> (8 - h) * 60 - m
+    }
+    val label = if (mins >= 60) "${mins / 60}H ${mins % 60}M" else "${mins}M"
+    return "PALLY CHECKS AT THE TOP OF THE HOUR · NEXT IN $label"
+}
+
+fun copyText(ctx: Context, text: String) {
+    try {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("alias", text))
+    } catch (e: Exception) {
     }
 }
 
@@ -153,7 +210,14 @@ fun AliasApp(store: Store) {
                 is Screen.Chat -> ChatScreen(
                     store,
                     s.threadId,
-                    onBack = { screen = Screen.Chats }
+                    onBack = { screen = Screen.Chats },
+                    onProfile = { screen = Screen.Profile(s.threadId) }
+                )
+
+                is Screen.Profile -> ProfileScreen(
+                    store,
+                    s.threadId,
+                    onBack = { screen = Screen.Chat(s.threadId) }
                 )
 
                 is Screen.Friends -> FriendsScreen(store) { screen = Screen.Chats }
@@ -256,6 +320,20 @@ fun HackField(
 
 @Composable
 fun TopHeader(title: String, onBack: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {}) {
+    val trans = rememberInfiniteTransition(label = "crt")
+    val tick by trans.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+        label = "tick"
+    )
+    val blink by trans.animateFloat(
+        initialValue = 0.12f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
+        label = "blink"
+    )
+    val glitch = tick > 0.9f
     Row(
         Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -271,11 +349,35 @@ fun TopHeader(title: String, onBack: (() -> Unit)? = null, trailing: @Composable
                 Text("←", color = Green, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = TermFont)
             }
         }
-        Text(
-            title,
-            style = termStyle.copy(fontSize = 14.sp),
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
-        )
+        Row(Modifier.weight(1f).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                if (glitch) {
+                    Text(
+                        title,
+                        style = termStyle.copy(fontSize = 14.sp, color = Danger.copy(alpha = 0.55f)),
+                        modifier = Modifier.offset(x = 2.dp, y = 1.dp).clearAndSetSemantics { }
+                    )
+                    Text(
+                        title,
+                        style = termStyle.copy(fontSize = 14.sp, color = Cyan.copy(alpha = 0.55f)),
+                        modifier = Modifier.offset(x = (-2).dp, y = (-1).dp).clearAndSetSemantics { }
+                    )
+                }
+                Text(
+                    title,
+                    style = termStyle.copy(fontSize = 14.sp),
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = title }
+                )
+            }
+            Text(
+                "▌",
+                color = Green,
+                fontSize = 14.sp,
+                fontFamily = TermFont,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.alpha(blink)
+            )
+        }
         trailing()
     }
 }
@@ -294,12 +396,15 @@ fun SectionLabel(text: String) {
 }
 
 @Composable
-fun BootLines(lines: List<String>) {
+fun BootLines(lines: List<String>, skippable: Boolean = false) {
     var shown by remember { mutableStateOf("") }
+    var skipped by remember { mutableStateOf(false) }
+    val full = lines.joinToString("\n")
     LaunchedEffect(Unit) {
         var acc = ""
         for (line in lines) {
             for (ch in line) {
+                if (skipped) return@LaunchedEffect
                 acc += ch
                 shown = acc
                 if (acc.length % 4 == 0) Sfx.click()
@@ -310,8 +415,36 @@ fun BootLines(lines: List<String>) {
             delay(70)
         }
     }
-    Text(shown, color = GreenDim, fontSize = 11.sp, fontFamily = TermFont, lineHeight = 16.sp)
+    LaunchedEffect(skipped) {
+        if (skipped) shown = full
+    }
+    Column {
+        Text(
+            shown,
+            color = GreenDim,
+            fontSize = 11.sp,
+            fontFamily = TermFont,
+            lineHeight = 16.sp,
+            modifier = Modifier.clickable(enabled = skippable && !skipped) {
+                Sfx.click()
+                skipped = true
+            }
+        )
+        if (skippable && !skipped) {
+            Text(
+                "TAP TO SKIP",
+                color = GreenDim,
+                fontSize = 9.sp,
+                fontFamily = TermFont,
+                modifier = Modifier.clickable {
+                    Sfx.click()
+                    skipped = true
+                }.padding(top = 2.dp)
+            )
+        }
+    }
 }
+
 
 @Composable
 fun ScreenFrame(content: @Composable () -> Unit) {
@@ -319,6 +452,26 @@ fun ScreenFrame(content: @Composable () -> Unit) {
         MatrixRain(Modifier.fillMaxSize(), intensity = 0.5f)
         Box(Modifier.fillMaxSize().background(Color(0xB3020604))) { content() }
         Scanlines(Modifier.fillMaxSize())
+        CrtBand(Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+fun CrtBand(modifier: Modifier = Modifier) {
+    val trans = rememberInfiniteTransition(label = "crtband")
+    val p by trans.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Restart),
+        label = "bandp"
+    )
+    Canvas(modifier) {
+        val y = size.height * p
+        drawRect(
+            color = Color(0x1400FF66),
+            topLeft = Offset(0f, y),
+            size = Size(size.width, 24f)
+        )
     }
 }
 
@@ -359,12 +512,13 @@ fun SignUpScreen(store: Store, onDone: () -> Unit) {
         ) {
             BootLines(
                 listOf(
-                    "ALIAS SECURE TERMINAL v1.0",
+                    "ALIAS SECURE TERMINAL v1.1",
                     "> boot relay ............... OK",
                     "> cipher layer ............. ACTIVE",
                     "> channel map .............. READY",
                     "> awaiting identity"
-                )
+                ),
+                skippable = true
             )
             Spacer(Modifier.height(8.dp))
             Text("ALIAS", color = Green, fontSize = 46.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold, letterSpacing = 10.sp)
@@ -521,6 +675,7 @@ suspend fun syncAccount(store: Store) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatsScreen(
     store: Store,
@@ -531,12 +686,16 @@ fun ChatsScreen(
 ) {
     var threads by remember { mutableStateOf(parseThreads(store.threadsCache)) }
     var err by remember { mutableStateOf("") }
-    var tick by remember { mutableStateOf(0) }
+    var search by remember { mutableStateOf("") }
+    var unread by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var lastMsgs by remember { mutableStateOf<Map<String, AliasMessage?>>(emptyMap()) }
+    var pinnedTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
+        var iter = 0
         while (true) {
             try {
-                val list = withContext(Dispatchers.IO) {
+                val res = withContext(Dispatchers.IO) {
                     syncAccount(store)
                     var txt = Api.threadJson(store.userId)
                     var parsed = parseThreads(txt)
@@ -550,17 +709,29 @@ fun ChatsScreen(
                         parsed = parseThreads(txt)
                     }
                     store.saveThreadsCache(txt)
-                    true
+                    val un = HashMap<String, Int>()
+                    val last = HashMap<String, AliasMessage?>()
+                    for (t in parsed) {
+                        try {
+                            last[t.id] = Api.lastMessage(t.id)
+                        } catch (e: Exception) {
+                        }
+                        try {
+                            un[t.id] = Api.unreadCount(t.id, store.lastRead(t.id))
+                        } catch (e: Exception) {
+                        }
+                    }
+                    Triple(parsed, un, last)
                 }
-                if (list) {
-                    threads = withContext(Dispatchers.IO) { parseThreads(Api.threadJson(store.userId)) }
-                    err = ""
-                }
+                threads = res.first
+                unread = res.second
+                lastMsgs = res.third
+                err = ""
             } catch (e: Exception) {
                 err = "RELAY OFFLINE — RETRYING"
             }
-            tick++
-            if (tick % 4 == 0) {
+            iter++
+            if (iter % 4 == 0) {
                 try {
                     withContext(Dispatchers.IO) { Api.touchUser(store.userId, store.userName) }
                 } catch (e: Exception) {
@@ -587,7 +758,34 @@ fun ChatsScreen(
         if (err.isNotEmpty()) {
             Text(err, color = Amber, fontSize = 11.sp, fontFamily = TermFont, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
         }
-        val ordered = threads.sortedWith(compareByDescending<AliasThread> { it.isPally }.thenBy { it.createdAt })
+        HackField(
+            search,
+            { search = it },
+            desc = "Chat search field",
+            placeholder = "SEARCH CHATS",
+            maxLen = 40,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+        val q = search.trim().lowercase()
+        val ordered = threads
+            .filter { t ->
+                q.isEmpty() || t.nickname.lowercase().contains(q) ||
+                    (!t.resolvedName.isNullOrBlank() && t.resolvedName.lowercase().contains(q))
+            }
+            .sortedWith(
+                compareByDescending<AliasThread> { it.isPally }
+                    .thenByDescending { if (pinnedTick >= 0) store.isPinned(it.id) else false }
+                    .thenBy { it.createdAt }
+            )
+        if (ordered.isEmpty()) {
+            Text(
+                "NO MATCHES",
+                color = GreenDim,
+                fontSize = 11.sp,
+                fontFamily = TermFont,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -602,16 +800,36 @@ fun ChatsScreen(
                     t.mode == "about" -> "TALK ABOUT ${if (t.isGroup) "THE GROUP" else "THEM"}"
                     else -> "CHOOSE A MODE"
                 }
+                val isPinned = if (pinnedTick >= 0) store.isPinned(t.id) else false
+                val last = lastMsgs[t.id]
+                val un = unread[t.id] ?: 0
+                val preview = when {
+                    last == null -> ""
+                    last.role == "user" -> "YOU: " + last.text.replace("\n", " ").take(70)
+                    else -> last.text.replace("\n", " ").take(70)
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .background(Panel)
                         .border(1.dp, if (t.isPally) Green else accent)
-                        .clickable { Sfx.click(); onOpen(t) }
+                        .combinedClickable(
+                            onClick = { Sfx.click(); onOpen(t) },
+                            onLongClick = {
+                                Sfx.click()
+                                store.togglePin(t.id)
+                                pinnedTick++
+                            }
+                        )
                         .padding(12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(threadEmoji(t), fontSize = 22.sp)
+                        Box(
+                            Modifier.size(42.dp).border(1.dp, accent).semantics { contentDescription = "avatar" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(threadEmoji(t), fontSize = 22.sp)
+                        }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -623,11 +841,33 @@ fun ChatsScreen(
                                 letterSpacing = 1.sp
                             )
                             Text(sub, color = GreenDim, fontSize = 10.sp, fontFamily = TermFont)
+                            if (preview.isNotEmpty()) {
+                                Text(
+                                    preview,
+                                    color = Ink.copy(alpha = 0.8f),
+                                    fontSize = 11.sp,
+                                    fontFamily = TermFont,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        if (t.isPally) {
-                            Text("PINNED", color = Green, fontSize = 9.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
-                        } else if (t.isGroup) {
-                            Text("GROUP", color = accent, fontSize = 9.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                        Column(horizontalAlignment = Alignment.End) {
+                            if (last != null) {
+                                Text(clockText(last.createdAt), color = GreenDim, fontSize = 9.sp, fontFamily = TermFont)
+                            }
+                            if (un > 0) {
+                                Box(Modifier.padding(top = 4.dp).background(Danger).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                    Text(un.toString(), color = Color.White, fontSize = 10.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (t.isPally) {
+                                Text("PINNED", color = Green, fontSize = 9.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                            } else if (isPinned) {
+                                Text("PINNED", color = Amber, fontSize = 9.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                            } else if (t.isGroup) {
+                                Text("GROUP", color = accent, fontSize = 9.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -648,7 +888,15 @@ fun NewChatScreen(store: Store, onBack: () -> Unit, onCreated: (String) -> Unit)
     var nick by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var contacts by remember { mutableStateOf<List<AliasContact>>(emptyList()) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        try {
+            contacts = withContext(Dispatchers.IO) { parseContacts(Api.contactsJson()) }
+        } catch (e: Exception) {
+        }
+    }
 
     fun create() {
         val n = nick.trim()
@@ -688,10 +936,35 @@ fun NewChatScreen(store: Store, onBack: () -> Unit, onCreated: (String) -> Unit)
                 imeAction = ImeAction.Done,
                 onSend = { create() }
             )
+            val qn = nick.trim()
+            val matches = if (qn.isNotEmpty()) contacts.filter { it.name.contains(qn, ignoreCase = true) }.take(6) else emptyList()
+            if (matches.isNotEmpty()) {
+                Text("FROM YOUR WHATSAPP", color = Amber, fontSize = 11.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    matches.forEach { c ->
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Panel2)
+                                .border(1.dp, GreenFaint)
+                                .clickable { Sfx.beep(); nick = c.name }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                (if (c.isGroup) "▣ " else "▸ ") + c.name,
+                                color = Ink,
+                                fontSize = 12.sp,
+                                fontFamily = TermFont,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
             if (err.isNotEmpty()) Text(err, color = Danger, fontSize = 12.sp, fontFamily = TermFont)
             TermButton(if (busy) "OPENING..." else "OPEN CHANNEL", Modifier.fillMaxWidth(), Green, enabled = !busy, fontSize = 15) { create() }
             Text(
-                "the relay searches Ace's WhatsApp for a match, 1:1 chats and groups. emoji nicknames work too.",
+                "matches your whatsapp names as you type. the relay searches Ace's WhatsApp for the match, 1:1 chats and groups. emoji nicknames work too.",
                 color = GreenDim,
                 fontSize = 10.sp,
                 fontFamily = TermFont
@@ -713,25 +986,59 @@ fun TypingLine() {
         animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
         label = "alpha"
     )
-    Text(
-        "PALLY IS TYPING...",
-        color = Green,
-        fontSize = 12.sp,
-        fontFamily = TermFont,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.alpha(a)
+    val b1 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(tween(380, easing = LinearEasing), RepeatMode.Reverse),
+        label = "b1"
     )
+    val b2 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(tween(560, easing = LinearEasing), RepeatMode.Reverse),
+        label = "b2"
+    )
+    val b3 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(tween(760, easing = LinearEasing), RepeatMode.Reverse),
+        label = "b3"
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.width(4.dp).height((8 * b1).dp).background(Green))
+            Spacer(Modifier.width(2.dp))
+            Box(Modifier.width(4.dp).height((13 * b2).dp).background(Green))
+            Spacer(Modifier.width(2.dp))
+            Box(Modifier.width(4.dp).height((6 * b3).dp).background(Green))
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "PALLY IS TYPING...",
+            color = Green,
+            fontSize = 12.sp,
+            fontFamily = TermFont,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.alpha(a)
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
+fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit, onProfile: () -> Unit) {
+    val context = LocalContext.current
     var thread by remember { mutableStateOf<AliasThread?>(null) }
     var messages by remember { mutableStateOf<List<AliasMessage>>(emptyList()) }
     var input by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
+    var banner by remember { mutableStateOf("") }
     var showMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var selectedMsg by remember { mutableStateOf<AliasMessage?>(null) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var reactTick by remember { mutableStateOf(0) }
+    var pinnedTick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -741,10 +1048,34 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
             if (t != null) thread = t
             val m = withContext(Dispatchers.IO) { parseMessages(Api.messagesJson(threadId)) }
             messages = m
+            val lastId = m.lastOrNull()?.id ?: 0L
+            if (lastId > 0L) store.setLastRead(threadId, lastId)
             err = ""
         } catch (e: Exception) {
             err = "RELAY OFFLINE — RETRYING"
         }
+    }
+
+    fun exportChat() {
+        val nick = thread?.nickname ?: "chat"
+        val sb = StringBuilder()
+        sb.append("ALIAS EXPORT · ").append(nick).append(" · ").append(dateText(Api.nowIso())).append("\n")
+        for (m in messages) {
+            val who = if (m.role == "user") "YOU" else "PALLY"
+            sb.append("[").append(clockText(m.createdAt)).append("] ").append(who).append(": ").append(m.text).append("\n")
+        }
+        try {
+            val safe = nick.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifEmpty { "chat" }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+            val name = "alias-$safe-$stamp.txt"
+            File(context.filesDir, name).writeText(sb.toString())
+            banner = "EXPORTED: $name"
+            Sfx.beep()
+        } catch (e: Exception) {
+            banner = "EXPORT FAILED"
+            Sfx.error()
+        }
+        copyText(context, sb.toString())
     }
 
     LaunchedEffect(threadId) {
@@ -768,6 +1099,7 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
         val text = input.trim()
         if (text.isEmpty()) return
         input = ""
+        banner = ""
         Sfx.beep()
         scope.launch {
             try {
@@ -859,6 +1191,9 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
         if (err.isNotEmpty()) {
             Text(err, color = Amber, fontSize = 11.sp, fontFamily = TermFont, modifier = Modifier.padding(horizontal = 12.dp))
         }
+        if (banner.isNotEmpty()) {
+            Text(banner, color = Amber, fontSize = 11.sp, fontFamily = TermFont, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+        }
 
         if (t != null && !t.isPally && t.suggestions.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -891,28 +1226,62 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(messages) { m ->
+                val rt = reactTick
+                val reaction = if (rt >= 0) store.reaction(m.id) else ""
                 if (m.role == "user") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(0.82f)
-                                .background(Panel)
-                                .border(1.dp, accent.copy(alpha = 0.8f))
-                                .padding(10.dp)
-                        ) {
-                            Text("> " + m.text, color = Ink, fontSize = 14.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                        Column(Modifier.fillMaxWidth(0.82f), horizontalAlignment = Alignment.End) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Panel)
+                                    .border(1.dp, accent.copy(alpha = 0.8f))
+                                    .combinedClickable(
+                                        onClick = { },
+                                        onLongClick = { Sfx.click(); selectedMsg = m }
+                                    )
+                                    .padding(10.dp)
+                            ) {
+                                Text("> " + m.text, color = Ink, fontSize = 14.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                            ) {
+                                if (reaction.isNotEmpty()) {
+                                    Text(reaction, fontSize = 13.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(clockText(m.createdAt), color = GreenDim, fontSize = 9.sp, fontFamily = TermFont)
+                            }
                         }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(0.86f)
-                                .background(Panel2)
-                                .border(1.dp, GreenFaint)
-                                .padding(10.dp)
-                        ) {
-                            Text(m.text, color = Green, fontSize = 14.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                        Column(Modifier.fillMaxWidth(0.86f), horizontalAlignment = Alignment.Start) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Panel2)
+                                    .border(1.dp, GreenFaint)
+                                    .combinedClickable(
+                                        onClick = { },
+                                        onLongClick = { Sfx.click(); selectedMsg = m }
+                                    )
+                                    .padding(10.dp)
+                            ) {
+                                Text(m.text, color = Green, fontSize = 14.sp, fontFamily = TermFont, fontWeight = FontWeight.Bold)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                            ) {
+                                Text(clockText(m.createdAt), color = GreenDim, fontSize = 9.sp, fontFamily = TermFont)
+                                if (reaction.isNotEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(reaction, fontSize = 13.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -934,8 +1303,10 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
         if (thinking) {
             val age = nowMs - parseIso(last!!.createdAt)
             if (age < 180000L) {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
                     TypingLine()
+                    Spacer(Modifier.height(3.dp))
+                    Text(nextCheckText(nowMs), color = GreenDim, fontSize = 9.sp, fontFamily = TermFont)
                 }
             } else {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
@@ -955,6 +1326,33 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
                     }
                 }
             }
+        }
+
+        if (t != null && t.isPally) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TermButton("ASK SOMEONE", Modifier.weight(1f), Green, fontSize = 9) {
+                    input = "ask about "
+                    Sfx.click()
+                }
+                TermButton("SWITCH PERSON", Modifier.weight(1f), Green, fontSize = 9) {
+                    input = "switch to "
+                    Sfx.click()
+                }
+                TermButton("SEND MESSAGE", Modifier.weight(1f), Green, fontSize = 9) {
+                    input = "send a message to "
+                    Sfx.click()
+                }
+            }
+            Text(
+                nextCheckText(nowMs),
+                color = GreenDim,
+                fontSize = 9.sp,
+                fontFamily = TermFont,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+            )
         }
 
         Row(
@@ -981,12 +1379,90 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
             Column(Modifier.background(Panel).border(1.dp, Green).padding(16.dp)) {
                 Text("CHAT SETTINGS", style = termStyle.copy(fontSize = 16.sp))
                 Spacer(Modifier.height(12.dp))
+                TermButton("PROFILE", Modifier.fillMaxWidth(), Green) {
+                    showMenu = false
+                    onProfile()
+                }
+                Spacer(Modifier.height(8.dp))
+                val pinnedNow = if (pinnedTick >= 0) store.isPinned(threadId) else false
+                TermButton(if (pinnedNow) "UNPIN CHAT" else "PIN CHAT", Modifier.fillMaxWidth(), Amber) {
+                    showMenu = false
+                    Sfx.click()
+                    val on = store.togglePin(threadId)
+                    pinnedTick++
+                    banner = if (on) "CHAT PINNED" else "CHAT UNPINNED"
+                }
+                Spacer(Modifier.height(8.dp))
+                TermButton("EXPORT CHAT", Modifier.fillMaxWidth(), Green) {
+                    showMenu = false
+                    exportChat()
+                }
+                Spacer(Modifier.height(8.dp))
                 TermButton("DELETE CHAT", Modifier.fillMaxWidth(), Danger) {
                     showMenu = false
                     confirmDelete = true
                 }
                 Spacer(Modifier.height(8.dp))
                 TermButton("CLOSE", Modifier.fillMaxWidth(), GreenDim) { showMenu = false }
+            }
+        }
+    }
+
+    val sel = selectedMsg
+    if (sel != null) {
+        Dialog(onDismissRequest = { selectedMsg = null }) {
+            Column(Modifier.background(Panel).border(1.dp, accent).padding(16.dp)) {
+                Text("MESSAGE ACTIONS", style = termStyle.copy(fontSize = 16.sp))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    sel.text.replace("\n", " ").take(90),
+                    color = GreenDim,
+                    fontSize = 11.sp,
+                    fontFamily = TermFont
+                )
+                Spacer(Modifier.height(10.dp))
+                TermButton("COPY", Modifier.fillMaxWidth(), Green) {
+                    copyText(context, sel.text)
+                    banner = "COPIED"
+                    Sfx.beep()
+                    selectedMsg = null
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TermButton("❤️", Modifier.weight(1f), Green) {
+                        store.setReaction(sel.id, "❤️")
+                        reactTick++
+                        selectedMsg = null
+                        Sfx.beep()
+                    }
+                    TermButton("👍", Modifier.weight(1f), Green) {
+                        store.setReaction(sel.id, "👍")
+                        reactTick++
+                        selectedMsg = null
+                        Sfx.beep()
+                    }
+                    TermButton("😂", Modifier.weight(1f), Green) {
+                        store.setReaction(sel.id, "😂")
+                        reactTick++
+                        selectedMsg = null
+                        Sfx.beep()
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TermButton("DELETE MESSAGE", Modifier.fillMaxWidth(), Danger) {
+                    selectedMsg = null
+                    Sfx.beep()
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { Api.deleteMessage(sel.id) }
+                            refresh()
+                        } catch (e: Exception) {
+                            err = "DELETE FAILED — RELAY OFFLINE"
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TermButton("CANCEL", Modifier.fillMaxWidth(), GreenDim) { selectedMsg = null }
             }
         }
     }
@@ -1017,6 +1493,101 @@ fun ChatScreen(store: Store, threadId: String, onBack: () -> Unit) {
                         }
                     }
                     TermButton("CANCEL", Modifier.weight(1f), GreenDim) { confirmDelete = false }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Profile
+// ---------------------------------------------------------------------------
+
+@Composable
+fun ProfileScreen(store: Store, threadId: String, onBack: () -> Unit) {
+    var thread by remember { mutableStateOf<AliasThread?>(null) }
+    var messages by remember { mutableStateOf<List<AliasMessage>>(emptyList()) }
+    var err by remember { mutableStateOf("") }
+
+    LaunchedEffect(threadId) {
+        while (true) {
+            try {
+                val t = withContext(Dispatchers.IO) { Api.threadById(threadId) }
+                if (t != null) thread = t
+                messages = withContext(Dispatchers.IO) { parseMessages(Api.messagesJson(threadId)) }
+                err = ""
+            } catch (e: Exception) {
+                err = "RELAY OFFLINE — RETRYING"
+            }
+            delay(4000)
+        }
+    }
+
+    val t = thread
+    val accent = if (t != null) threadAccent(t) else Green
+    val mine = messages.count { it.role == "user" }
+    val replies = messages.size - mine
+    val first = messages.firstOrNull()
+    val last = messages.lastOrNull()
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        TopHeader("PROFILE", onBack)
+        if (err.isNotEmpty()) {
+            Text(err, color = Amber, fontSize = 11.sp, fontFamily = TermFont, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(74.dp).border(1.dp, accent), contentAlignment = Alignment.Center) {
+                Text(if (t != null) threadEmoji(t) else "?", fontSize = 40.sp)
+            }
+            Text(
+                (t?.nickname ?: "?").uppercase(),
+                color = accent,
+                fontSize = 20.sp,
+                fontFamily = TermFont,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+            val rn = t?.resolvedName
+            if (!rn.isNullOrBlank()) {
+                Text("KNOWN AS: ${rn.uppercase()}", color = Green, fontSize = 12.sp, fontFamily = TermFont)
+            }
+            if (t != null) {
+                Text(
+                    (if (t.isGroup) "GROUP CHANNEL" else "PRIVATE CHANNEL") + (if (t.isPally) " · PALLY" else ""),
+                    color = GreenDim,
+                    fontSize = 11.sp,
+                    fontFamily = TermFont
+                )
+                Text(
+                    "MODE: " + when (t.mode) {
+                        "like" -> "LIKE THEM"
+                        "about" -> "ABOUT THEM"
+                        else -> "NOT SET"
+                    },
+                    color = GreenDim,
+                    fontSize = 11.sp,
+                    fontFamily = TermFont
+                )
+                Text(
+                    "ACCENT: ${(t.accent ?: autoAccentHex(t.nickname, t.resolvedName)).uppercase()}",
+                    color = GreenDim,
+                    fontSize = 11.sp,
+                    fontFamily = TermFont
+                )
+                Text("OPENED: ${dateText(t.createdAt)}", color = GreenDim, fontSize = 11.sp, fontFamily = TermFont)
+            }
+            SectionLabel("STATS")
+            Box(Modifier.fillMaxWidth().background(Panel).border(1.dp, GreenFaint).padding(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("TOTAL MESSAGES: ${messages.size}", style = termStyle.copy(fontSize = 13.sp))
+                    Text("YOUR MESSAGES: $mine", color = Ink, fontSize = 12.sp, fontFamily = TermFont)
+                    Text("REPLIES: $replies", color = Ink, fontSize = 12.sp, fontFamily = TermFont)
+                    if (first != null) {
+                        Text("FIRST MESSAGE: ${dateText(first.createdAt)}", color = GreenDim, fontSize = 11.sp, fontFamily = TermFont)
+                    }
+                    if (last != null) {
+                        Text("LAST MESSAGE: ${dateText(last.createdAt)}", color = GreenDim, fontSize = 11.sp, fontFamily = TermFont)
+                    }
                 }
             }
         }
@@ -1062,18 +1633,28 @@ fun FriendsScreen(store: Store, onBack: () -> Unit) {
                         .border(1.dp, if (online) Green else GreenFaint)
                         .padding(12.dp)
                 ) {
-                    Column {
-                        Text(
-                            u.name.uppercase() + if (u.isOwner) "  [OWNER]" else "",
-                            style = termStyle.copy(fontSize = 14.sp),
-                            color = Green
-                        )
-                        Text(
-                            if (online) "● ONLINE" else "last seen: " + agoText(u.lastSeen),
-                            color = if (online) Green else GreenDim,
-                            fontSize = 11.sp,
-                            fontFamily = TermFont
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(40.dp).border(1.dp, if (online) Green else GreenFaint)
+                                .semantics { contentDescription = "avatar" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(autoEmoji(u.name), fontSize = 20.sp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                u.name.uppercase() + if (u.isOwner) "  [OWNER]" else "",
+                                style = termStyle.copy(fontSize = 14.sp),
+                                color = Green
+                            )
+                            Text(
+                                if (online) "● ONLINE" else "last seen: " + agoText(u.lastSeen),
+                                color = if (online) Green else GreenDim,
+                                fontSize = 11.sp,
+                                fontFamily = TermFont
+                            )
+                        }
                     }
                 }
             }
@@ -1154,9 +1735,9 @@ fun SettingsScreen(
             if (wipeMsg.isNotEmpty()) Text(wipeMsg, color = Amber, fontSize = 12.sp, fontFamily = TermFont)
             TermButton("DELETE ALL CHATS", Modifier.fillMaxWidth(), Danger) { confirmWipe = true }
 
-            Text("ALIAS v1.0", color = GreenDim, fontSize = 11.sp, fontFamily = TermFont, modifier = Modifier.padding(top = 12.dp))
+            Text("ALIAS v1.1", color = GreenDim, fontSize = 11.sp, fontFamily = TermFont, modifier = Modifier.padding(top = 12.dp))
             Text(
-                "messages travel through the relay and replies can take a while. no notifications, in-app only.",
+                "messages travel through the relay and pally checks at the top of the hour. no notifications, in-app only.",
                 color = GreenDim,
                 fontSize = 10.sp,
                 fontFamily = TermFont

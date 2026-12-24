@@ -15,6 +15,8 @@ val GreenFaint = Color(0xFF0C3A1E)
 val Ink = Color(0xFFB9FFD2)
 val Amber = Color(0xFFFFB000)
 val Danger = Color(0xFFFF3355)
+val Cyan = Color(0xFF00E5FF)
+val Magenta = Color(0xFFFF2BD6)
 
 val TermFont = FontFamily.Monospace
 
@@ -28,7 +30,15 @@ val termStyle = TextStyle(
 
 val doodleEmojis = listOf(
     "❤️", "🍌", "🐘", "🐸", "🦊", "🐼", "🍕", "👾", "🛸", "🐙", "🌵", "🍩",
-    "⚡", "🎧", "🕶️", "🐍", "🦖", "🍒", "🎲", "🧊", "🍔", "🦈", "🐝", "🍉"
+    "⚡", "🎧", "🕶️", "🐍", "🦖", "🍒", "🎲", "🧊", "🍔", "🦈", "🐝", "🍉",
+    "🌙", "⭐", "🔥", "🌈", "🦋", "🐢", "🐧", "🦁", "🍟", "🍫", "🎮", "🎯",
+    "🚀", "👻", "🤖", "💀", "🧠", "🎸", "🏀", "🎈", "🍋", "🦉", "🌸", "💎"
+)
+
+val accentPalette = listOf(
+    "#00FF88", "#23D5D5", "#B388FF", "#FFD54F", "#FF7043", "#4FC3F7",
+    "#E040FB", "#7CFC00", "#FF5C9E", "#FF8A65", "#64FFDA", "#F06292",
+    "#FFAB40", "#40C4FF", "#B2FF59", "#EA80FC"
 )
 
 fun looksLikeEmoji(s: String): Boolean {
@@ -60,13 +70,7 @@ fun autoAccentHex(nickname: String, resolvedName: String?): String {
         l.contains("talya") || l.contains("talia") -> "#6E6E6E"
         nickname.contains("\u2764") || nickname.contains("💗") || nickname.contains("💖") ||
             nickname.contains("🩷") || l.contains("bergandy") -> "#FF5C9E"
-        else -> {
-            val palette = listOf(
-                "#00FF88", "#23D5D5", "#B388FF", "#FFD54F",
-                "#FF7043", "#4FC3F7", "#E040FB", "#7CFC00"
-            )
-            palette[(((resolvedName ?: "") + nickname).hashCode() and 0x7fffffff) % palette.size]
-        }
+        else -> accentPalette[(((resolvedName ?: "") + nickname).hashCode() and 0x7fffffff) % accentPalette.size]
     }
 }
 

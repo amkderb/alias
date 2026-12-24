@@ -102,3 +102,20 @@ fun parseMessages(text: String): List<AliasMessage> {
     }
     return out
 }
+
+data class AliasContact(val name: String, val isGroup: Boolean)
+
+fun parseContacts(text: String): List<AliasContact> {
+    val out = ArrayList<AliasContact>()
+    try {
+        val arr = JSONArray(text)
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val n = o.optString("name")
+            if (n.isNotBlank()) out.add(AliasContact(n, o.optBoolean("is_group", false)))
+        }
+    } catch (e: Exception) {
+        // ignore bad response
+    }
+    return out
+}

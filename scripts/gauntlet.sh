@@ -489,11 +489,15 @@ launch
 sleep 5
 shot 01-signup 0
 dump_ui 01-signup
-check "signup boot line" "ALIAS SECURE TERMINAL v1.0" "$OUT/01-signup.xml"
-check "signup title" "PRIVATE CHANNEL TERMINAL" "$OUT/01-signup.xml"
-check "signup identity label" "IDENTITY" "$OUT/01-signup.xml"
-check "signup code label" "ENTRY CODE · 4 DIGITS" "$OUT/01-signup.xml"
-check "signup create button" "> CREATE ACCOUNT" "$OUT/01-signup.xml"
+check "signup boot line" "ALIAS SECURE TERMINAL v1.1" "$OUT/01-signup.xml"
+check "boot skip hint" "TAP TO SKIP" "$OUT/01-signup.xml"
+tap_text "TAP TO SKIP" exact || true
+sleep 1
+dump_ui 01b-signup
+check "signup title" "PRIVATE CHANNEL TERMINAL" "$OUT/01b-signup.xml"
+check "signup identity label" "IDENTITY" "$OUT/01b-signup.xml"
+check "signup code label" "ENTRY CODE · 4 DIGITS" "$OUT/01b-signup.xml"
+check "signup create button" "> CREATE ACCOUNT" "$OUT/01b-signup.xml"
 tap_desc_scroll "Name field" 4 || true
 sleep 1
 adb shell input text "Gauntlet%sQA" || true
@@ -515,14 +519,32 @@ check "new chat button" "+ NEW CHAT" "$OUT/02-chats.xml"
 check "friends button" "FRIENDS" "$OUT/02-chats.xml"
 check "settings button" "SETTINGS" "$OUT/02-chats.xml"
 check "pally subtitle" "PX CHANNEL" "$OUT/02-chats.xml"
+check "chat search field" "SEARCH CHATS" "$OUT/02-chats.xml"
 
-# ---------- 2. new chat ----------
+# ---------- 2. new chat + whatsapp autocomplete ----------
 tap_text "+ NEW CHAT" exact || true
 wait_dump 03-newchat "OPEN CHANNEL" 6
 dump_ui 03-newchat
 check "new chat title" "NEW CHAT" "$OUT/03-newchat.xml"
 check "new chat prompt" "WHO DO YOU WANT TO PUT ON?" "$OUT/03-newchat.xml"
 check "new chat open button" "OPEN CHANNEL" "$OUT/03-newchat.xml"
+tap_desc_scroll "Name field" 3 || true
+sleep 1
+adb shell input text "yumna" || true
+sleep 2
+kb_hide
+sleep 1
+dump_ui 03b-autocomplete
+check "autocomplete header" "FROM YOUR WHATSAPP" "$OUT/03b-autocomplete.xml"
+check "autocomplete suggestion" "▸ yumna" "$OUT/03b-autocomplete.xml"
+tap_text "▸ yumna" exact || true
+sleep 1
+dump_ui 03c-picked
+check "autocomplete fills name" "yumna" "$OUT/03c-picked.xml"
+tap_text "back" exact || true
+wait_dump 03d-list "PALLY" 8
+tap_text "+ NEW CHAT" exact || true
+wait_dump 03e-newchat "OPEN CHANNEL" 6
 tap_desc_scroll "Name field" 3 || true
 sleep 1
 adb shell input text "Test" || true
@@ -549,6 +571,21 @@ dump_ui 05-sent
 shot 05-sent 1
 check "sent bubble" "[gauntlet] hello" "$OUT/05-sent.xml"
 check "thinking indicator" "PALLY IS TYPING..." "$OUT/05-sent.xml"
+check "hourly check note" "PALLY CHECKS AT THE TOP OF THE HOUR" "$OUT/05-sent.xml"
+if grep -Eq '[0-2][0-9]:[0-5][0-9]' "$OUT/05-sent.xml" 2>/dev/null; then
+  echo "message timestamp: YES" >> "$OUT/checks.txt"
+else
+  echo "message timestamp: NO" >> "$OUT/checks.txt"
+fi
+long_press_text "[gauntlet] hello" || true
+wait_dump 05b-msgmenu "MESSAGE ACTIONS" 5
+dump_ui 05b-msgmenu
+check "message menu title" "MESSAGE ACTIONS" "$OUT/05b-msgmenu.xml"
+check "message menu copy" "COPY" "$OUT/05b-msgmenu.xml"
+check "message menu delete" "DELETE MESSAGE" "$OUT/05b-msgmenu.xml"
+check "message menu react" "❤️" "$OUT/05b-msgmenu.xml"
+tap_text "CANCEL" exact || true
+sleep 1
 
 # ---------- 4. back to list ----------
 tap_text "back" exact || true
@@ -566,6 +603,7 @@ dump_ui 07-friends
 check "friends title" "FRIENDS" "$OUT/07-friends.xml"
 check "friends self listed" "GAUNTLET QA" "$OUT/07-friends.xml"
 check "friends online dot" "● ONLINE" "$OUT/07-friends.xml"
+check "friends avatar doodle" "avatar" "$OUT/07-friends.xml"
 tap_text "back" exact || true
 wait_dump 07b-back "PALLY" 8
 
@@ -580,7 +618,7 @@ check "settings lock now" "LOCK NOW" "$OUT/08-settings.xml"
 check "settings sound switch" "SOUND: ON" "$OUT/08-settings.xml"
 check "settings change code label" "CHANGE ENTRY CODE" "$OUT/08-settings.xml"
 check "settings delete all" "DELETE ALL CHATS" "$OUT/08-settings.xml"
-check "settings version" "ALIAS v1.0" "$OUT/08-settings.xml"
+check "settings version" "ALIAS v1.1" "$OUT/08-settings.xml"
 tap_desc_scroll "Current code field" 4 || true
 sleep 1
 adb shell input text "1234" || true
@@ -633,12 +671,56 @@ tap_text "7" exact || true; sleep 1
 tap_text "8" exact || true
 wait_dump 13b-unlocked "ALIAS // GAUNTLET QA" 8
 
-# ---------- 8. chat settings: delete chat ----------
+# ---------- 8. chat settings: profile, export, pin, delete chat ----------
 tap_text "TEST" exact || true
 wait_dump 14-test-chat "MENU" 10
 tap_text "MENU" exact || true
 wait_dump 14b-menu "CHAT SETTINGS" 5
+dump_ui 14b-menu
 check "chat settings title" "CHAT SETTINGS" "$OUT/14b-menu.xml"
+check "menu profile button" "PROFILE" "$OUT/14b-menu.xml"
+check "menu pin button" "PIN CHAT" "$OUT/14b-menu.xml"
+check "menu export button" "EXPORT CHAT" "$OUT/14b-menu.xml"
+tap_text "PROFILE" exact || true
+wait_dump 14a-profile "TOTAL MESSAGES" 8
+shot 14a-profile 1
+dump_ui 14a-profile
+check "profile title" "PROFILE" "$OUT/14a-profile.xml"
+check "profile nickname" "TEST" "$OUT/14a-profile.xml"
+check "profile stats" "TOTAL MESSAGES" "$OUT/14a-profile.xml"
+check "profile replies stat" "REPLIES" "$OUT/14a-profile.xml"
+tap_text "back" exact || true
+wait_dump 14a2-chat "MENU" 8
+tap_text "MENU" exact || true
+wait_dump 14a3-menu "CHAT SETTINGS" 5
+tap_text "EXPORT CHAT" exact || true
+wait_dump 14a4-export "EXPORTED:" 6
+dump_ui 14a4-export
+check "export banner" "EXPORTED:" "$OUT/14a4-export.xml"
+if adb shell run-as "$PKG" ls files 2>/dev/null | grep -q 'alias-'; then
+  echo "export file written: YES" >> "$OUT/checks.txt"
+else
+  echo "export file written: NO" >> "$OUT/checks.txt"
+fi
+tap_text "MENU" exact || true
+wait_dump 14b2-menu "CHAT SETTINGS" 5
+tap_text "PIN CHAT" exact || true
+sleep 1
+dump_ui 14b3-pinned-chat
+check "pin banner" "CHAT PINNED" "$OUT/14b3-pinned-chat.xml"
+tap_text "back" exact || true
+wait_dump 14b4-list "PALLY" 10
+dump_ui 14b4-list
+PINCOUNT=$(grep -o 'PINNED' "$OUT/14b4-list.xml" 2>/dev/null | wc -l | tr -d ' ')
+if [ "${PINCOUNT:-0}" -ge 2 ]; then
+  echo "pinned tag on test thread: YES" >> "$OUT/checks.txt"
+else
+  echo "pinned tag on test thread: NO" >> "$OUT/checks.txt"
+fi
+tap_text "TEST" exact || true
+wait_dump 14c-test-chat "MENU" 10
+tap_text "MENU" exact || true
+wait_dump 14c-menu2 "CHAT SETTINGS" 5
 tap_text "DELETE CHAT" exact || true
 wait_dump 14c-confirm "DELETE THIS CHAT?" 5
 tap_text "DELETE" exact || true
@@ -654,6 +736,10 @@ shot 16-pally 1
 dump_ui 16-pally
 check "pally chat header" "PALLY" "$OUT/16-pally.xml"
 check "pally chat menu" "MENU" "$OUT/16-pally.xml"
+check "pally quick actions" "ASK SOMEONE" "$OUT/16-pally.xml"
+check "pally quick actions switch" "SWITCH PERSON" "$OUT/16-pally.xml"
+check "pally quick actions send" "SEND MESSAGE" "$OUT/16-pally.xml"
+check "pally hourly note" "PALLY CHECKS AT THE TOP OF THE HOUR" "$OUT/16-pally.xml"
 tap_text "back" exact || true
 wait_dump 16b-list "PALLY" 8
 
@@ -672,6 +758,14 @@ dump_ui 18-final-list
 shot 18-final-list 1
 check "pally survives wipe" "PALLY" "$OUT/18-final-list.xml"
 check_not "test chat gone after wipe" "CHOOSE A MODE" "$OUT/18-final-list.xml"
+tap_desc_scroll "Chat search field" 3 || true
+sleep 1
+adb shell input text "zzz" || true
+sleep 1
+kb_hide
+sleep 1
+dump_ui 18b-search
+check "chat search no matches" "NO MATCHES" "$OUT/18b-search.xml"
 
 # ---------- 11. crash and alive ----------
 adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true

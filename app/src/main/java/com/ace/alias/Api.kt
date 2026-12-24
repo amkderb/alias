@@ -144,4 +144,27 @@ object Api {
     fun deleteAllThreads(userId: String) {
         req("DELETE", "alias_threads?user_id=eq.$userId")
     }
+
+    fun contactsJson(): String =
+        req("GET", "alias_contacts?select=*&order=name.asc&limit=500")
+
+    fun lastMessage(threadId: String): AliasMessage? {
+        val t = req("GET", "alias_messages?thread_id=eq.$threadId&select=*&order=id.desc&limit=1")
+        val arr = JSONArray(t)
+        if (arr.length() == 0) return null
+        val o = arr.getJSONObject(0)
+        return AliasMessage(
+            id = o.optLong("id"),
+            threadId = o.optString("thread_id"),
+            role = o.optString("role"),
+            text = o.optString("text"),
+            delivered = o.optBoolean("delivered", false),
+            createdAt = o.optString("created_at")
+        )
+    }
+
+    fun unreadCount(threadId: String, afterId: Long): Int {
+        val t = req("GET", "alias_messages?thread_id=eq.$threadId&id=gt.$afterId&role=neq.user&select=id")
+        return JSONArray(t).length()
+    }
 }
